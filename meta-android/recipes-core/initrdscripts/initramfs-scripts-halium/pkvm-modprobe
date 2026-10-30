@@ -18,6 +18,21 @@ done
 name=$1
 [ -n "$name" ] || exit 1
 want=$(printf '%s' "$name" | tr - _)
+
+# This is the kernel's CONFIG_MODPROBE_PATH, so it is also run, synchronously,
+# for EVERY request_module() - crypto-*, fs-*, net-pf-*, ... - not just the
+# pKVM early modules. The loop below costs ~3 forks per modules.dep line, i.e.
+# ~600 forks per call, and the kernel makes thousands of such calls while the
+# crypto API and the fips140 module register algorithms. Measured on bluejay:
+# X.509 loading went from 0.2 s to 1.4 s, fips140's self-test from 0.2 s to
+# 11.5 s, and ~11000 PIDs were burnt before the first vendor module loaded.
+# That outlasted the 10 s deferred-probe timeout, fw_devlink stopped waiting
+# for suppliers, exynos_mct probed before its clock provider and panicked
+# ("unable to determine tick clock rate"). Bail out in one grep when the name
+# cannot be a module in modules.dep. It is a substring test, so a false
+# positive only falls through to the exact (slow) check below.
+tr - _ < "$dir/modules.dep" 2>/dev/null | grep -qF -e "/$want.ko:" -e "$want.ko:" || exit 1
+
 found=""
 while IFS= read -r line; do
     mod=${line%%:*}
